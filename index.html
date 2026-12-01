@@ -34,16 +34,25 @@
   button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; padding: 11px 22px; }
   button:disabled { opacity: 0.55; cursor: default; }
   .search { position: relative; }
-  #matches {
+  .picklist {
     list-style: none; margin: 6px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 8px;
     max-height: 280px; overflow: auto;
   }
-  #matches:empty { display: none; }
-  #matches li { border-bottom: 1px solid var(--line); }
-  #matches li:last-child { border-bottom: 0; }
-  #matches button { width: 100%; text-align: left; border: 0; border-radius: 0; background: none; display: flex; justify-content: space-between; gap: 12px; }
-  #matches button:hover, #matches button:focus { background: var(--bg); }
-  #matches .added { color: var(--muted); }
+  .picklist:empty { display: none; }
+  .picklist li { border-bottom: 1px solid var(--line); }
+  .picklist li:last-child { border-bottom: 0; }
+  .picklist button { width: 100%; text-align: left; border: 0; border-radius: 0; background: none; display: flex; justify-content: space-between; gap: 12px; }
+  .picklist button:hover, .picklist button:focus { background: var(--bg); }
+  .picklist .added { color: var(--muted); }
+  .nearby { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--line); }
+  .nearbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+  #nearControls { margin-top: 14px; }
+  .scale { display: flex; align-items: center; gap: 12px; }
+  .scale input[type=range] { flex: 1; min-width: 0; margin: 0; accent-color: var(--accent); }
+  .scale select { width: auto; padding: 6px 8px; }
+  .ticks { display: flex; justify-content: space-between; font-size: 0.75rem; color: var(--muted); margin: 2px 0 0; }
+  .ticks.withunit { margin-right: 92px; }
+  #radiusOut { color: var(--text); font-weight: 600; }
   .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
   .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.9rem; }
   .chip button { border: 0; background: none; padding: 0 6px; font-size: 1.1rem; line-height: 1; color: var(--muted); }
@@ -71,7 +80,29 @@
     <h2>Stores</h2>
     <div class="search">
       <input type="search" id="q" placeholder="Search by city, store name, province/state, postal code or store number" autocomplete="off">
-      <ul id="matches"></ul>
+      <ul id="matches" class="picklist"></ul>
+    </div>
+    <div class="nearby">
+      <div class="nearbar">
+        <button type="button" id="locate">Find stores near me</button>
+        <span id="nearMsg" class="muted">Your location stays in this browser.</span>
+      </div>
+      <div id="nearControls" hidden>
+        <label for="radius">Distance: within <output id="radiusOut" for="radius"></output></label>
+        <div class="scale">
+          <input type="range" id="radius" min="0" max="300" step="5">
+          <select id="unit" aria-label="Distance unit">
+            <option value="km">km</option>
+            <option value="mi">miles</option>
+          </select>
+        </div>
+        <div class="ticks withunit" aria-hidden="true"><span>0</span><span>100</span><span>200</span><span>300</span></div>
+        <ul id="nearList" class="picklist"></ul>
+        <div class="toolbar" style="margin-top:10px">
+          <button type="button" id="addNear">Add all</button>
+          <span id="nearCount" class="muted"></span>
+        </div>
+      </div>
     </div>
     <div id="chips" class="chips"></div>
     <div id="noStores" class="muted" style="margin-top:10px">No stores yet. Search above and tap a result to add it.</div>
@@ -138,11 +169,17 @@ const REGIONS = {
 };
 const MAX_STORES = 30;
 const KEY = "costco_tire_setup_v2";
+const NEAR_KEY = "costco_tire_nearby_v1";
+const NEAR_LIST_MAX = 40;
+const KM_PER_MILE = 1.609344;
 const $ = (id) => document.getElementById(id);
 
-let directory = [];          // [{n, name, city, st, zip, hay}]
+let directory = [];          // [{n, name, city, st, zip, lat, lng, hay}]
 const byNumber = new Map();
 const state = { stores: [], service: "seasonal4", vehicle: "std" };
+// Where the visitor is and how far they'll drive. Kept in this browser only:
+// it never goes into the shareable link or to the server.
+const near = { lat: null, lng: null, radius: 50, unit: /-(US|LR|MM)$/i.test(navigator.language || "") ? "mi" : "km" };
 
 // ---------- state: URL first, then this browser's saved setup ----------
 function readState() {
@@ -180,6 +217,118 @@ function storeLabel(n) {
   return `${s.name} (${place})`;
 }
 
+// ---------- distance ----------
+function readNear() {
+  let src = null;
+  try { src = JSON.parse(localStorage.getItem(NEAR_KEY)); } catch { /* storage unavailable */ }
+  if (!src) return;
+  if (Number.isFinite(src.lat) && Number.isFinite(src.lng)) { near.lat = src.lat; near.lng = src.lng; }
+  if (Number.isFinite(src.radius) && src.radius >= 5 && src.radius <= 300) near.radius = src.radius;
+  if (src.unit === "km" || src.unit === "mi") near.unit = src.unit;
+}
+
+function saveNear() {
+  try { localStorage.setItem(NEAR_KEY, JSON.stringify(near)); } catch { /* ignore */ }
+}
+
+// Straight-line km from the visitor to a store, or null when either is unknown.
+function distanceKm(s) {
+  if (near.lat === null || !s || s.lat === null) return null;
+  const rad = Math.PI / 180;
+  const dLat = (s.lat - near.lat) * rad, dLng = (s.lng - near.lng) * rad;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(near.lat * rad) * Math.cos(s.lat * rad) * Math.sin(dLng / 2) ** 2;
+  return 12742 * Math.asin(Math.sqrt(a));
+}
+
+function formatDistance(km) {
+  if (km === null) return "";
+  const v = near.unit === "mi" ? km / KM_PER_MILE : km;
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${near.unit}`;
+}
+
+function nearbyStores() {
+  const limit = near.radius * (near.unit === "mi" ? KM_PER_MILE : 1);
+  return directory
+    .map((s) => ({ s, km: distanceKm(s) }))
+    .filter((x) => x.km !== null && x.km <= limit)
+    .sort((a, b) => a.km - b.km);
+}
+
+function renderNearby() {
+  const located = near.lat !== null;
+  $("nearControls").hidden = !located;
+  if (!located) return;
+  $("radius").value = near.radius;
+  $("unit").value = near.unit;
+  $("radiusOut").textContent = `${near.radius} ${near.unit}`;
+
+  const hits = nearbyStores();
+  const list = $("nearList");
+  list.innerHTML = "";
+  for (const { s, km } of hits.slice(0, NEAR_LIST_MAX)) list.appendChild(storeRow(s, formatDistance(km)));
+
+  const notAdded = hits.filter((x) => !state.stores.includes(x.s.n)).length;
+  const count = `${hits.length} tire centre${hits.length === 1 ? "" : "s"} within ${near.radius} ${near.unit}`;
+  $("nearCount").textContent = !directory.length ? "" :
+    !hits.length ? `${count}. Slide the distance up to widen the search.` :
+    hits.length > NEAR_LIST_MAX ? `${count}, closest ${NEAR_LIST_MAX} shown` : count;
+  $("addNear").hidden = notAdded === 0;
+  $("addNear").textContent = notAdded === 1 ? "Add it" : `Add all ${Math.min(notAdded, MAX_STORES - state.stores.length)}`;
+  $("addNear").disabled = state.stores.length >= MAX_STORES;
+}
+
+function addNearby() {
+  for (const { s } of nearbyStores()) {
+    if (state.stores.length >= MAX_STORES) { $("status").textContent = `You can check up to ${MAX_STORES} stores at once.`; break; }
+    if (!state.stores.includes(s.n)) state.stores.push(s.n);
+  }
+  saveState(); renderChips(); renderMatches(); renderNearby();
+}
+
+function locate() {
+  const msg = $("nearMsg");
+  if (!navigator.geolocation) { msg.textContent = "This browser can't share a location. Search by city or postal code instead."; return; }
+  $("locate").disabled = true;
+  msg.textContent = "Finding your location...";
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      // Two decimals is about a kilometre, plenty for picking a store.
+      near.lat = Math.round(pos.coords.latitude * 100) / 100;
+      near.lng = Math.round(pos.coords.longitude * 100) / 100;
+      saveNear();
+      $("locate").disabled = false;
+      $("locate").textContent = "Update my location";
+      msg.textContent = "Distances are straight-line and approximate.";
+      renderNearby(); renderMatches();
+    },
+    (err) => {
+      $("locate").disabled = false;
+      msg.textContent = err.code === err.PERMISSION_DENIED
+        ? "Location is blocked for this page. Allow it in the browser, or search by city or postal code."
+        : "Couldn't get your location. Try again, or search by city or postal code.";
+    },
+    { enableHighAccuracy: false, timeout: 15000, maximumAge: 600000 },
+  );
+}
+
+// One tappable row for a store, shared by the search results and the nearby list.
+function storeRow(s, detail) {
+  const li = document.createElement("li");
+  const btn = document.createElement("button");
+  const added = state.stores.includes(s.n);
+  btn.type = "button";
+  const left = document.createElement("span");
+  left.textContent = storeLabel(s.n);
+  const right = document.createElement("span");
+  right.className = "muted";
+  right.textContent = added ? [detail, "added"].filter(Boolean).join(" · ") : detail;
+  if (added) left.className = "added";
+  btn.append(left, right);
+  btn.addEventListener("click", () => toggleStore(s.n));
+  li.appendChild(btn);
+  return li;
+}
+
 function search(text) {
   const tokens = text.toLowerCase().split(/[\s,]+/).filter(Boolean);
   if (!tokens.length) return [];
@@ -207,20 +356,7 @@ function renderMatches() {
     return;
   }
   for (const s of hits) {
-    const li = document.createElement("li");
-    const btn = document.createElement("button");
-    const added = state.stores.includes(s.n);
-    btn.type = "button";
-    const left = document.createElement("span");
-    left.textContent = storeLabel(s.n);
-    const right = document.createElement("span");
-    right.className = "muted";
-    right.textContent = added ? "added" : `#${s.n} ${s.zip}`;
-    if (added) left.className = "added";
-    btn.append(left, right);
-    btn.addEventListener("click", () => toggleStore(s.n));
-    li.appendChild(btn);
-    list.appendChild(li);
+    list.appendChild(storeRow(s, [`#${s.n} ${s.zip}`, formatDistance(distanceKm(s))].filter(Boolean).join(" · ")));
   }
 }
 
@@ -229,7 +365,7 @@ function toggleStore(n) {
   if (i >= 0) state.stores.splice(i, 1);
   else if (state.stores.length >= MAX_STORES) { $("status").textContent = `You can check up to ${MAX_STORES} stores at once.`; return; }
   else state.stores.push(n);
-  saveState(); renderChips(); renderMatches();
+  saveState(); renderChips(); renderMatches(); renderNearby();
 }
 
 function renderChips() {
@@ -289,7 +425,7 @@ async function check() {
       store.textContent = r.name || storeLabel(r.number);
       const sub = document.createElement("span");
       sub.className = "sub";
-      sub.textContent = [r.city, r.state].filter(Boolean).join(", ");
+      sub.textContent = [[r.city, r.state].filter(Boolean).join(", "), formatDistance(distanceKm(byNumber.get(r.number)))].filter(Boolean).join(" · ");
       store.appendChild(sub);
 
       const when = document.createElement("td");
@@ -329,6 +465,12 @@ async function init() {
   for (const [slug, , label] of SERVICES) sel.add(new Option(label, slug));
 
   readState();
+  readNear();
+  if (near.lat !== null) {
+    $("locate").textContent = "Update my location";
+    $("nearMsg").textContent = "Distances are straight-line and approximate.";
+  }
+  renderNearby();
   sel.value = state.service;
   $("vehicle").value = state.vehicle;
   renderChips();
@@ -337,6 +479,16 @@ async function init() {
   $("vehicle").addEventListener("change", () => { state.vehicle = $("vehicle").value; saveState(); });
   $("q").addEventListener("input", renderMatches);
   $("check").addEventListener("click", check);
+  $("locate").addEventListener("click", locate);
+  $("addNear").addEventListener("click", addNearby);
+  $("radius").addEventListener("input", () => {
+    near.radius = Math.max(5, Number($("radius").value));
+    saveNear(); renderNearby();
+  });
+  $("unit").addEventListener("change", () => {
+    near.unit = $("unit").value;
+    saveNear(); renderNearby(); renderMatches();
+  });
   $("share").addEventListener("click", async () => {
     const url = shareUrl();
     try { await navigator.clipboard.writeText(url); $("status").textContent = "Link copied."; }
@@ -344,17 +496,18 @@ async function init() {
   });
 
   try {
-    // stores.txt: one tire centre per line, "number|name|city|region|postal".
+    // stores.txt: one tire centre per line, "number|name|city|region|postal|lat|lng".
     const text = await fetch("stores.txt").then((r) => { if (!r.ok) throw new Error(); return r.text(); });
     directory = text.split("\n").filter(Boolean).map((line) => {
-      const [num, name, city, st, zip] = line.trim().split("|");
-      const s = { n: Number(num), name, city: city || name, st, zip };
+      const [num, name, city, st, zip, lat, lng] = line.trim().split("|");
+      const s = { n: Number(num), name, city: city || name, st, zip, lat: lat ? Number(lat) : null, lng: lng ? Number(lng) : null };
       s.zipKey = zip.toLowerCase().replace(/\s+/g, "");
       s.hay = `${num} ${name} ${s.city} ${st} ${REGIONS[st] || ""} ${zip} ${s.zipKey}`.toLowerCase();
       return s;
     });
     directory.forEach((s) => byNumber.set(s.n, s));
     renderChips();
+    renderNearby();
   } catch {
     $("status").textContent = "Could not load the store list. Refresh the page to try again.";
   }
