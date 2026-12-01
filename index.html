@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Costco tire appointment finder</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f6f7f9; --card: #fff; --text: #16181d; --muted: #667085;
+    --line: #e3e6eb; --accent: #0b5cad; --accent-text: #fff; --good: #0a7a3d; --bad: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #111316; --card: #1a1d22; --text: #eceef1; --muted: #98a1b0;
+      --line: #2b3038; --accent: #5aa7f0; --accent-text: #0b1522; --good: #5fd08f; --bad: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  main { max-width: 760px; margin: 0 auto; padding: 28px 16px 60px; }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  h2 { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 0.9rem; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-top: 16px; }
+  input[type=search], select {
+    font: inherit; width: 100%; padding: 10px 12px; border-radius: 8px;
+    border: 1px solid var(--line); background: var(--bg); color: var(--text);
+  }
+  button { font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 9px 14px; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; padding: 11px 22px; }
+  button:disabled { opacity: 0.55; cursor: default; }
+  .search { position: relative; }
+  #matches {
+    list-style: none; margin: 6px 0 0; padding: 0; border: 1px solid var(--line); border-radius: 8px;
+    max-height: 280px; overflow: auto;
+  }
+  #matches:empty { display: none; }
+  #matches li { border-bottom: 1px solid var(--line); }
+  #matches li:last-child { border-bottom: 0; }
+  #matches button { width: 100%; text-align: left; border: 0; border-radius: 0; background: none; display: flex; justify-content: space-between; gap: 12px; }
+  #matches button:hover, #matches button:focus { background: var(--bg); }
+  #matches .added { color: var(--muted); }
+  .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+  .chip { display: inline-flex; align-items: center; gap: 6px; padding: 5px 6px 5px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 0.9rem; }
+  .chip button { border: 0; background: none; padding: 0 6px; font-size: 1.1rem; line-height: 1; color: var(--muted); }
+  .row { display: grid; grid-template-columns: 2fr 1fr; gap: 12px; }
+  @media (max-width: 560px) { .row { grid-template-columns: 1fr; } }
+  label { display: block; font-size: 0.85rem; color: var(--muted); margin-bottom: 4px; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 16px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tr:last-child td { border-bottom: 0; }
+  th { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); font-weight: 600; }
+  td.when { white-space: nowrap; }
+  tr.best td.when { color: var(--good); font-weight: 700; }
+  .err { color: var(--bad); }
+  .sub { display: block; color: var(--muted); font-size: 0.82rem; }
+  a { color: var(--accent); }
+</style>
+</head>
+<body>
+<main>
+  <h1>Costco tire appointment finder</h1>
+  <div class="muted">Pick your stores and a service, then see which store has the earliest opening.</div>
+
+  <section class="card">
+    <h2>Stores</h2>
+    <div class="search">
+      <input type="search" id="q" placeholder="Search by city, store name, province/state, postal code or store number" autocomplete="off">
+      <ul id="matches"></ul>
+    </div>
+    <div id="chips" class="chips"></div>
+    <div id="noStores" class="muted" style="margin-top:10px">No stores yet. Search above and tap a result to add it.</div>
+  </section>
+
+  <section class="card">
+    <h2>Service</h2>
+    <div class="row">
+      <div>
+        <label for="service">What you need done</label>
+        <select id="service"></select>
+      </div>
+      <div>
+        <label for="vehicle">Vehicle</label>
+        <select id="vehicle">
+          <option value="std">Standard vehicle</option>
+          <option value="dual">1 ton / dual rear wheel</option>
+        </select>
+      </div>
+    </div>
+  </section>
+
+  <div class="toolbar">
+    <button class="primary" id="check">Check availability</button>
+    <button id="share">Copy link to this setup</button>
+    <span id="status" class="muted" role="status"></span>
+  </div>
+
+  <section class="card" id="resultsCard" hidden>
+    <h2>Earliest openings</h2>
+    <table>
+      <thead><tr><th>Store</th><th>Earliest slot</th><th>Spots</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="muted" style="margin-top:10px">Times are local to each store. Booking happens on Costco's own page.</div>
+  </section>
+</main>
+
+<script>
+// Service names exactly as Costco lists them on Waitwhile. The function matches
+// by name because the underlying ids are different at every store.
+const SERVICES = [
+  ["seasonal4", "Seasonal Exchange 4 Wheels/8 Tires", "Seasonal exchange (4 wheels / 8 tires)"],
+  ["seasonal8", "Seasonal Exchange 8 Wheels/8 Tires", "Seasonal exchange (8 wheels / 8 tires)"],
+  ["newtires",  "Costco Purchased New Tire Installation", "New tire installation (bought at Costco)"],
+  ["rotation",  "Rotation & Balance", "Rotation and balance"],
+  ["balance",   "Balance", "Balance"],
+  ["repair",    "Tire Repair", "Tire repair"],
+  ["tpms",      "TPMS Service Installation", "TPMS service installation"],
+  ["nitrogen",  "Nitrogen Conversion", "Nitrogen conversion"],
+  ["wheels",    "Wheel Installation (Aftermarket: Limited to Wheels Purchased from Costco)", "Wheel installation (wheels bought at Costco)"],
+];
+const REGIONS = {
+  ON:"ontario", QC:"quebec", BC:"british columbia", AB:"alberta", MB:"manitoba", SK:"saskatchewan",
+  NS:"nova scotia", NB:"new brunswick", NL:"newfoundland", PE:"prince edward island",
+  AL:"alabama", AK:"alaska", AZ:"arizona", AR:"arkansas", CA:"california", CO:"colorado", CT:"connecticut",
+  DE:"delaware", DC:"district of columbia", FL:"florida", GA:"georgia", HI:"hawaii", ID:"idaho", IL:"illinois",
+  IN:"indiana", IA:"iowa", KS:"kansas", KY:"kentucky", LA:"louisiana", ME:"maine", MD:"maryland",
+  MA:"massachusetts", MI:"michigan", MN:"minnesota", MS:"mississippi", MO:"missouri", MT:"montana",
+  NE:"nebraska", NV:"nevada", NH:"new hampshire", NJ:"new jersey", NM:"new mexico", NY:"new york",
+  NC:"north carolina", ND:"north dakota", OH:"ohio", OK:"oklahoma", OR:"oregon", PA:"pennsylvania",
+  PR:"puerto rico", RI:"rhode island", SC:"south carolina", SD:"south dakota", TN:"tennessee", TX:"texas",
+  UT:"utah", VT:"vermont", VA:"virginia", WA:"washington", WV:"west virginia", WI:"wisconsin", WY:"wyoming",
+};
+const MAX_STORES = 30;
+const KEY = "costco_tire_setup_v2";
+const $ = (id) => document.getElementById(id);
+
+let directory = [];          // [{n, name, city, st, zip, hay}]
+const byNumber = new Map();
+const state = { stores: [], service: "seasonal4", vehicle: "std" };
+
+// ---------- state: URL first, then this browser's saved setup ----------
+function readState() {
+  const p = new URLSearchParams(location.search);
+  let src = null;
+  if (p.has("stores")) {
+    src = { stores: p.get("stores").split(","), service: p.get("service"), vehicle: p.get("vehicle") };
+  } else {
+    try { src = JSON.parse(localStorage.getItem(KEY)); } catch { /* storage unavailable */ }
+  }
+  if (!src) return;
+  state.stores = [...new Set((src.stores || []).map(Number).filter((n) => Number.isInteger(n) && n > 0 && n < 100000))].slice(0, MAX_STORES);
+  if (SERVICES.some((s) => s[0] === src.service)) state.service = src.service;
+  if (src.vehicle === "dual" || src.vehicle === "std") state.vehicle = src.vehicle;
+}
+
+function shareUrl() {
+  const p = new URLSearchParams();
+  if (state.stores.length) p.set("stores", state.stores.join(","));
+  p.set("service", state.service);
+  p.set("vehicle", state.vehicle);
+  return `${location.origin}${location.pathname}?${p}`.replace(/%2C/g, ",");
+}
+
+function saveState() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch { /* ignore */ }
+  history.replaceState(null, "", shareUrl());
+}
+
+// ---------- store directory and search ----------
+function storeLabel(n) {
+  const s = byNumber.get(n);
+  if (!s) return `Store #${n}`;
+  const place = s.city && s.city.toLowerCase() !== s.name.toLowerCase() ? `${s.city}, ${s.st}` : s.st;
+  return `${s.name} (${place})`;
+}
+
+function search(text) {
+  const tokens = text.toLowerCase().split(/[\s,]+/).filter(Boolean);
+  if (!tokens.length) return [];
+  const joined = tokens.join("");
+  const hits = [];
+  for (const s of directory) {
+    if (tokens.every((t) => s.hay.includes(t)) || (joined.length >= 3 && s.zipKey.startsWith(joined))) {
+      hits.push(s);
+      if (hits.length === 40) break;
+    }
+  }
+  return hits;
+}
+
+function renderMatches() {
+  const list = $("matches");
+  list.innerHTML = "";
+  const text = $("q").value.trim();
+  if (!text) return;
+  const hits = search(text);
+  if (!hits.length) {
+    const li = document.createElement("li");
+    li.innerHTML = `<button disabled>No tire centre matches that.</button>`;
+    list.appendChild(li);
+    return;
+  }
+  for (const s of hits) {
+    const li = document.createElement("li");
+    const btn = document.createElement("button");
+    const added = state.stores.includes(s.n);
+    btn.type = "button";
+    const left = document.createElement("span");
+    left.textContent = storeLabel(s.n);
+    const right = document.createElement("span");
+    right.className = "muted";
+    right.textContent = added ? "added" : `#${s.n} ${s.zip}`;
+    if (added) left.className = "added";
+    btn.append(left, right);
+    btn.addEventListener("click", () => toggleStore(s.n));
+    li.appendChild(btn);
+    list.appendChild(li);
+  }
+}
+
+function toggleStore(n) {
+  const i = state.stores.indexOf(n);
+  if (i >= 0) state.stores.splice(i, 1);
+  else if (state.stores.length >= MAX_STORES) { $("status").textContent = `You can check up to ${MAX_STORES} stores at once.`; return; }
+  else state.stores.push(n);
+  saveState(); renderChips(); renderMatches();
+}
+
+function renderChips() {
+  const box = $("chips");
+  box.innerHTML = "";
+  for (const n of state.stores) {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    chip.append(storeLabel(n));
+    const x = document.createElement("button");
+    x.type = "button"; x.textContent = "×"; x.setAttribute("aria-label", `Remove ${storeLabel(n)}`);
+    x.addEventListener("click", () => toggleStore(n));
+    chip.appendChild(x);
+    box.appendChild(chip);
+  }
+  $("noStores").hidden = state.stores.length > 0;
+  $("check").disabled = state.stores.length === 0;
+}
+
+// ---------- availability ----------
+function formatSlot(iso) {
+  // "2026-12-24T09:00" is the store's local time with no zone attached. Build
+  // the date from its parts so the viewer's own time zone can't shift it.
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})/.exec(iso);
+  if (!m) return iso;
+  const d = new Date(+m[1], m[2] - 1, +m[3], +m[4], +m[5]);
+  return d.toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+}
+
+function daysAway(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso);
+  if (!m) return "";
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((new Date(+m[1], m[2] - 1, +m[3]) - today) / 86400000);
+  return days <= 0 ? "today" : days === 1 ? "tomorrow" : `in ${days} days`;
+}
+
+async function check() {
+  if (!state.stores.length) return;
+  const btn = $("check"), status = $("status");
+  btn.disabled = true;
+  status.textContent = `Checking ${state.stores.length} store${state.stores.length > 1 ? "s" : ""}...`;
+  try {
+    const service = SERVICES.find((s) => s[0] === state.service)[1];
+    const p = new URLSearchParams({ stores: state.stores.join(","), service, vehicle: state.vehicle });
+    const res = await fetch(`/.netlify/functions/slots?${p}`);
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
+
+    const rows = $("rows");
+    rows.innerHTML = "";
+    data.results.forEach((r, i) => {
+      const tr = document.createElement("tr");
+      if (i === 0 && r.earliest) tr.className = "best";
+
+      const store = document.createElement("td");
+      store.textContent = r.name || storeLabel(r.number);
+      const sub = document.createElement("span");
+      sub.className = "sub";
+      sub.textContent = [r.city, r.state].filter(Boolean).join(", ");
+      store.appendChild(sub);
+
+      const when = document.createElement("td");
+      when.className = "when";
+      if (r.error) { when.className = "err"; when.textContent = r.error; }
+      else if (r.earliest) {
+        when.textContent = formatSlot(r.earliest);
+        const rel = document.createElement("span");
+        rel.className = "sub"; rel.textContent = daysAway(r.earliest);
+        when.appendChild(rel);
+      } else { when.className = "muted"; when.textContent = "nothing open"; }
+
+      const spots = document.createElement("td");
+      spots.textContent = r.spots ?? "";
+
+      const book = document.createElement("td");
+      const a = document.createElement("a");
+      a.href = `https://waitwhile.com/locations/${r.id}`;
+      a.target = "_blank"; a.rel = "noopener"; a.textContent = "Book";
+      book.appendChild(a);
+
+      tr.append(store, when, spots, book);
+      rows.appendChild(tr);
+    });
+    $("resultsCard").hidden = false;
+    status.textContent = "Updated " + new Date(data.checkedAt).toLocaleTimeString();
+  } catch (e) {
+    status.textContent = e.message;
+  } finally {
+    btn.disabled = state.stores.length === 0;
+  }
+}
+
+// ---------- wiring ----------
+async function init() {
+  const sel = $("service");
+  for (const [slug, , label] of SERVICES) sel.add(new Option(label, slug));
+
+  readState();
+  sel.value = state.service;
+  $("vehicle").value = state.vehicle;
+  renderChips();
+
+  sel.addEventListener("change", () => { state.service = sel.value; saveState(); });
+  $("vehicle").addEventListener("change", () => { state.vehicle = $("vehicle").value; saveState(); });
+  $("q").addEventListener("input", renderMatches);
+  $("check").addEventListener("click", check);
+  $("share").addEventListener("click", async () => {
+    const url = shareUrl();
+    try { await navigator.clipboard.writeText(url); $("status").textContent = "Link copied."; }
+    catch { prompt("Copy this link:", url); }
+  });
+
+  try {
+    // stores.txt: one tire centre per line, "number|name|city|region|postal".
+    const text = await fetch("stores.txt").then((r) => { if (!r.ok) throw new Error(); return r.text(); });
+    directory = text.split("\n").filter(Boolean).map((line) => {
+      const [num, name, city, st, zip] = line.trim().split("|");
+      const s = { n: Number(num), name, city: city || name, st, zip };
+      s.zipKey = zip.toLowerCase().replace(/\s+/g, "");
+      s.hay = `${num} ${name} ${s.city} ${st} ${REGIONS[st] || ""} ${zip} ${s.zipKey}`.toLowerCase();
+      return s;
+    });
+    directory.forEach((s) => byNumber.set(s.n, s));
+    renderChips();
+  } catch {
+    $("status").textContent = "Could not load the store list. Refresh the page to try again.";
+  }
+
+  if (state.stores.length) { saveState(); check(); }
+}
+init();
+</script>
+</body>
+</html>
