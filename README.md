@@ -2,6 +2,16 @@
 
 Pick any Costco tire centres and a service, and see which store has the earliest opening. No login. Each person's setup is saved in their browser and in the page URL, so a setup can be bookmarked or sent to someone.
 
+## Screenshots
+
+Picking stores, by search or by distance from you:
+
+![Store picker with the nearby list and distance slider](docs/nearby-stores.png)
+
+Results, earliest opening first:
+
+![Service picker and the earliest openings table](docs/earliest-openings.png)
+
 ## Files
 
 - `index.html`: the page (search, store list, service picker, results).
